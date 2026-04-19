@@ -1,0 +1,22 @@
+# virtual environment
+myenv/
+venv/
+env/
+
+# python cache
+__pycache__/
+*.pyc
+
+# datasets / results (VERY IMPORTANT)
+*.csv
+
+# images large outputs (optional)
+*.png
+
+# models
+*.pkl
+*.h5
+*.joblib
+
+# env file
+.env
