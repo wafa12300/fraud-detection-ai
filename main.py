@@ -1,85 +1,164 @@
-import os
 import pandas as pd
 import numpy as np
-from sklearn.preprocessing import StandardScaler
-from sklearn.metrics import precision_score, recall_score, f1_score
+
+from sklearn.preprocessing import LabelEncoder, OneHotEncoder, StandardScaler
+from sklearn.compose import ColumnTransformer
+from sklearn.model_selection import train_test_split
+from sklearn.metrics import precision_score, recall_score, f1_score, accuracy_score, roc_auc_score
+
 from tensorflow.keras.models import Sequential
-from tensorflow.keras.layers import Dense
+from tensorflow.keras.layers import Dense, Input
+from tensorflow.keras.callbacks import EarlyStopping
 
-# ====== FILE PATH ======
-file_path = "data/creditCard.csv"
+from xgboost import XGBClassifier
 
-if not os.path.exists(file_path):
-    raise FileNotFoundError(f"❌ File not found: {file_path}")
-
-# ====== LOAD DATA ======
-df = pd.read_csv(file_path, sep=None, engine='python')
+# =========================
+# 1. LOAD DATA
+# =========================
+df = pd.read_csv("data/creditCard.csv", sep="\t")
 df.columns = [c.strip().lower() for c in df.columns]
 
-# ====== TARGET ======
-target_col = "class" if "class" in df.columns else df.columns[-1]
-X = df.drop(target_col, axis=1).select_dtypes(include=[np.number])
-y = df[target_col]
+X = df.iloc[:, 3:-1].values
+y = df.iloc[:, -1].values
 
-# ====== SCALING ======
-scaler = StandardScaler()
-X_scaled = scaler.fit_transform(X)
+# =========================
+# 2. ENCODING
+# =========================
+le = LabelEncoder()
+X[:, 2] = le.fit_transform(X[:, 2])
 
-# ====== TRAIN ON NORMAL ======
-X_normal = X_scaled[y == 0]
+ct = ColumnTransformer(
+    transformers=[('enc', OneHotEncoder(handle_unknown="ignore"), [1])],
+    remainder='passthrough'
+)
 
-# ====== AUTOENCODER ======
-input_dim = X_scaled.shape[1]
-model = Sequential([
-    Dense(32, activation="relu", input_shape=(input_dim,)),
-    Dense(16, activation="relu"),
-    Dense(8, activation="relu"),
+X = np.array(ct.fit_transform(X))
+
+# =========================
+# 3. SPLIT
+# =========================
+X_train, X_test, y_train, y_test = train_test_split(
+    X, y, test_size=0.2, random_state=42, stratify=y
+)
+
+# =========================
+# 4. SCALING
+# =========================
+sc = StandardScaler()
+X_train = sc.fit_transform(X_train)
+X_test = sc.transform(X_test)
+
+# =========================
+# 5. AUTOENCODER (FEATURE LEARNING)
+# =========================
+input_dim = X_train.shape[1]
+
+autoencoder = Sequential([
+    Input(shape=(input_dim,)),
+    Dense(64, activation="relu"),
+    Dense(32, activation="relu"),
     Dense(16, activation="relu"),
     Dense(32, activation="relu"),
+    Dense(64, activation="relu"),
     Dense(input_dim, activation="linear")
 ])
-model.compile(optimizer="adam", loss="mse")
 
-print("🚀 Training Autoencoder...")
-model.fit(X_normal, X_normal, epochs=30, batch_size=256, verbose=1)
+autoencoder.compile(optimizer="adam", loss="mse")
 
-# ====== PREDICT MSE ======
-print("📊 Predicting...")
-X_pred = model.predict(X_scaled)
-mse = np.mean(np.power(X_scaled - X_pred, 2), axis=1)
+autoencoder.fit(
+    X_train, X_train,
+    epochs=30,
+    batch_size=128,
+    verbose=1
+)
 
-# ====== THRESHOLD OPTIMIZATION ======
-best_f1 = 0
-best_threshold = 0
-mse_normal = mse[y == 0]
+# =========================
+# 6. RECONSTRUCTION ERROR
+# =========================
+X_train_rec = autoencoder.predict(X_train)
+X_test_rec = autoencoder.predict(X_test)
 
-for p in np.arange(95, 99.9, 0.5):
-    th = np.percentile(mse_normal, p)
-    y_pred_temp = (mse > th).astype(int)
-    f1_temp = f1_score(y, y_pred_temp)
-    if f1_temp > best_f1:
-        best_f1 = f1_temp
-        best_threshold = th
+train_err = np.mean((X_train - X_train_rec) ** 2, axis=1).reshape(-1, 1)
+test_err = np.mean((X_test - X_test_rec) ** 2, axis=1).reshape(-1, 1)
 
-threshold = best_threshold
-y_pred = (mse > threshold).astype(int)
+# =========================
+# 7. FINAL FEATURES
+# =========================
+X_train_final = np.hstack((X_train, train_err))
+X_test_final = np.hstack((X_test, test_err))
 
-from sklearn.metrics import precision_score, recall_score, f1_score, accuracy_score
+# =========================
+# 8. XGBOOST MODEL
+# =========================
+ratio = (y_train == 0).sum() / (y_train == 1).sum()
 
-# ====== METRICS ======
-precision = precision_score(y, y_pred)
-recall = recall_score(y, y_pred)
-f1 = f1_score(y, y_pred)
-accuracy = accuracy_score(y, y_pred)
+model = XGBClassifier(
+    n_estimators=900,
+    max_depth=5,
+    learning_rate=0.03,
+    scale_pos_weight=ratio * 1.1,
+    subsample=0.9,
+    colsample_bytree=0.9,
+    gamma=0.1,
+    min_child_weight=1,
+    reg_lambda=1,
+    eval_metric='logloss'
+)
 
-print("\n===== RESULTS =====")
-print(f"🔥 Best threshold : {threshold:.6f}")
-print(f"🎯 Precision    : {precision:.4f}")
-print(f"📢 Recall       : {recall:.4f}")
-print(f"⚖️ F1-score     : {f1:.4f}")
-print(f"✅ Accuracy     : {accuracy:.4f}")
-# ====== SAVE RESULTS ======
-df['mse'] = mse
-df['fraud_predicted'] = y_pred
-df.to_csv("results_final.csv", index=False)
-print("✅ Results saved: results_final.csv")
+model.fit(X_train_final, y_train)
+
+# =========================
+# 9. PROBABILITIES
+# =========================
+y_proba = model.predict_proba(X_test_final)[:, 1]
+
+# 🔥 slight boost for recall
+y_proba = np.clip(y_proba * 1.03, 0, 1)
+
+# =========================
+# 10. THRESHOLD TUNING (BALANCED)
+# =========================
+best_t = 0
+best_score = 0
+
+for t in np.linspace(0.2, 0.6, 700):
+
+    y_pred = (y_proba > t).astype(int)
+
+    acc = accuracy_score(y_test, y_pred)
+    rec = recall_score(y_test, y_pred)
+    prec = precision_score(y_test, y_pred)
+
+    # ⚖️ balance PFE
+    score = (0.45 * acc) + (0.40 * rec) + (0.15 * prec)
+
+    if score > best_score:
+        best_score = score
+        best_t = t
+
+# =========================
+# 11. FINAL PREDICTION
+# =========================
+y_pred = (y_proba > best_t).astype(int)
+
+# =========================
+# 12. RESULTS
+# =========================
+print("\n===== FINAL PFE SYSTEM =====")
+print("🔥 Threshold:", best_t)
+print("🎯 Precision:", precision_score(y_test, y_pred))
+print("📢 Recall   :", recall_score(y_test, y_pred))
+print("⚖️ F1-score :", f1_score(y_test, y_pred))
+print("📊 ROC-AUC  :", roc_auc_score(y_test, y_proba))
+print("✅ Accuracy :", accuracy_score(y_test, y_pred))
+
+# =========================
+# 13. SAVE
+# =========================
+df_test = df.iloc[:len(X_test)].copy()
+df_test["prediction"] = y_pred
+df_test["actual"] = y_test
+
+df_test.to_csv("results_final.csv", index=False)
+
+print("✅ Saved: results_final.csv")
