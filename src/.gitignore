@@ -1,22 +1,68 @@
-# virtual environment
+# =========================
+# Virtual Environments
+# =========================
 myenv/
 venv/
 env/
+.venv/
 
-# python cache
+# =========================
+# Python cache
+# =========================
 __pycache__/
 *.pyc
+*.pyo
+*.pyd
 
-# datasets / results (VERY IMPORTANT)
+# =========================
+# Jupyter Notebook checkpoints
+# =========================
+.ipynb_checkpoints/
+
+# =========================
+# Environment variables
+# =========================
+.env
+
+# =========================
+# Datasets (IMPORTANT)
+# =========================
 *.csv
-
-# images large outputs (optional)
-*.png
-
-# models
+*.xlsx
+*.json
+*.parquet
 *.pkl
+
+# =========================
+# Large ML Models
+# =========================
 *.h5
 *.joblib
+*.model
+*.pt
+*.pth
 
-# env file
-.env
+# =========================
+# Logs
+# =========================
+*.log
+
+# =========================
+# OS files
+# =========================
+.DS_Store
+Thumbs.db
+
+# =========================
+# IDE / Editor
+# =========================
+.vscode/
+.idea/
+
+# =========================
+# Optional outputs
+# =========================
+*.png
+*.jpg
+*.jpeg
+*.pdf

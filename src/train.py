@@ -39,3 +39,4 @@ class Trainer:
         print(f"✅ Model saved to {self.model_path}")
 
         return model
+    
